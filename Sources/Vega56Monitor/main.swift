@@ -248,7 +248,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenuBar()
-        buildWindow()
+        // Login items fire a few seconds after boot. Start silently in that case
+        // (menu bar only), so logging in does not pop a window over the desktop.
+        let launchedAtLogin = Date().timeIntervalSince(Self.bootDate() ?? Date()) < 300
+        let quiet = launchedAtLogin || CommandLine.arguments.contains("--quiet")
+        buildWindow(show: !quiet)
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -359,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return row
     }
 
-    func buildWindow() {
+    func buildWindow(show: Bool) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 596),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -461,8 +465,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         window.contentView?.wantsLayer = true
         window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if show {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    static func bootDate() -> Date? {
+        var mib = [CTL_KERN, KERN_BOOTTIME]
+        var tv = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctl(&mib, 2, &tv, &size, nil, 0) == 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(tv.tv_sec))
     }
 
     // MARK: Refresh

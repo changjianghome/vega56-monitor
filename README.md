@@ -15,6 +15,7 @@
 - **CSV 记录**：每 2 秒一条，字段与排查脚本一致，默认写入
   `~/Library/Application Support/Vega56Monitor/records/`
 - **登录时自动启动**：主窗口勾选即可，默认关闭；macOS 13+ 走系统 `SMAppService`（会出现在「系统设置 → 通用 → 登录项」），macOS 12 回退到用户 LaunchAgent
+- **静默启动**：登录自启时只在菜单栏出现，不弹主窗口；手动打开（开机 5 分钟后）仍会显示窗口。也可以用 `open -a Vega56Monitor --args --quiet` 强制静默
 - **可选的 mediaanalysisd 看门狗**：`mediaanalysisd`（照片/视频场景分析）在空闲时会拉起 GPU 推理，是这类平台「静置后显卡飙到 100W+、一动鼠标就掉」的常见根因。工具可以安装一个 LaunchAgent，每 5 分钟检查一次并结束该进程。
   - 默认**不启用**，需要手动点按钮并输入管理员密码
   - 副作用：照片/聚焦里的看图识物、Live Text 视觉搜索会失去分析结果

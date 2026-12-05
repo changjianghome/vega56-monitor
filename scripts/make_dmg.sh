@@ -3,7 +3,7 @@
 # Usage: ./scripts/make_dmg.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.0.3"
+VERSION="1.0.4"
 APP="$ROOT/build/Vega56Monitor.app"
 STAGE="$ROOT/build/dmg"
 DMG="$ROOT/dist/Vega56_Monitor_v${VERSION}.dmg"
