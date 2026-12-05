@@ -6,6 +6,8 @@
 
 ![icon](Resources/icon_master.png)
 
+![screenshot](assets/screenshot_v1.png)
+
 ## 功能
 
 - **菜单栏常驻**：`28W 40°` 一眼看到当前整卡功耗和温度
