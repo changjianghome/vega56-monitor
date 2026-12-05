@@ -7,6 +7,7 @@
 
 import AppKit
 import Foundation
+import ServiceManagement
 
 // MARK: - Paths
 
@@ -64,6 +65,10 @@ struct GpuSample {
     var utilB: Int?
     var coreMHz: Int?
     var memMHz: Int?
+    /// Driver-reported "Total Power(W)". Measured against a wall meter this value
+    /// reads about 2x the real board power on this platform, so the UI/CSV use
+    /// powerW below (raw * powerScale).
+    var rawPowerW: Int?
     var powerW: Int?
     var tempC: Int?
     var fanRPM: Int?
@@ -76,6 +81,11 @@ struct GpuSample {
     var mediaanalysisRunning: Bool = false
     var gpuName: String = "AMD Radeon RX Vega 56"
 }
+
+// Calibration: on this black-apple Vega 56 the driver's Total Power(W) is
+// consistently 2x the wall-meter reading (50% load: 94 W -> ~47 W rise;
+// full load: 420 W -> ~210 W, matching the 210 W Vega 56 TDP).
+let powerScale = 0.5
 
 enum GpuReader {
 
@@ -113,7 +123,8 @@ enum GpuReader {
         s.utilA = anyInt(stats, "Device Utilization %")
         s.coreMHz = anyInt(stats, "Core Clock(MHz)")
         s.memMHz = anyInt(stats, "Memory Clock(MHz)")
-        s.powerW = anyInt(stats, "Total Power(W)")
+        s.rawPowerW = anyInt(stats, "Total Power(W)")
+        s.powerW = s.rawPowerW.map { Int((Double($0) * powerScale).rounded()) }
         s.tempC = anyInt(stats, "Temperature(C)")
         s.fanRPM = anyInt(stats, "Fan Speed(RPM)")
         s.fanPct = anyInt(stats, "Fan Speed(%)")
@@ -220,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let mediaItem = NSMenuItem(title: "mediaanalysisd —", action: nil, keyEquivalent: "")
     lazy var recordItem = NSMenuItem(title: "开始记录 CSV", action: #selector(toggleRecording), keyEquivalent: "r")
     lazy var guardItem = NSMenuItem(title: "停用 mediaanalysisd（根因）", action: #selector(toggleGuard), keyEquivalent: "")
+    lazy var autostartItem = NSMenuItem(title: "登录时自动启动", action: #selector(toggleAutostart), keyEquivalent: "")
 
     // Window labels
     let nameLabel = NSTextField(labelWithString: "AMD Radeon RX Vega 56")
@@ -232,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let stateLabel = NSTextField(labelWithString: "读取中…")
     let recordButton = NSButton(title: "开始记录 CSV", target: nil, action: nil)
     let guardButton = NSButton(title: "停用 mediaanalysisd", target: nil, action: nil)
+    let autostartButton = NSButton(checkboxWithTitle: "登录时自动启动", target: nil, action: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenuBar()
@@ -245,16 +258,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         recorder?.close()
+    }
+
+    // Two-line menu-bar label: card name on top, power + temperature below.
+    func statusTitle(power: Int?, temp: Int?) -> NSAttributedString {
+        let line1 = "VEGA 56"
+        let line2 = "\(power.map { "\($0)W" } ?? "—W") \(temp.map { "\($0)°" } ?? "—°")"
+        let attrs1: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 8.5, weight: .semibold),
+            .foregroundColor: NSColor.labelColor,
+        ]
+        let attrs2: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
+            .foregroundColor: NSColor.labelColor,
+        ]
+        let s = NSMutableAttributedString(string: line1 + "\n", attributes: attrs1)
+        s.append(NSAttributedString(string: line2, attributes: attrs2))
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineSpacing = -2
+        s.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: s.length))
+        return s
     }
 
     // MARK: Menu bar
 
     func buildMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "GPU"
-        statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        statusItem = NSStatusBar.system.statusItem(withLength: 66)
+        if let b = statusItem.button {
+            b.font = NSFont.systemFont(ofSize: 9)
+            b.cell?.wraps = true
+            b.cell?.usesSingleLineMode = false
+            b.cell?.alignment = .center
+            b.attributedTitle = statusTitle(power: nil, temp: nil)
+        }
 
         let menu = NSMenu()
         let showItem = NSMenuItem(title: "显示监视窗口", action: #selector(showWindow), keyEquivalent: "o")
@@ -274,6 +319,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(.separator())
         guardItem.target = self
         menu.addItem(guardItem)
+        autostartItem.target = self
+        menu.addItem(autostartItem)
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 Vega56 Monitor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
@@ -314,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func buildWindow() {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 596),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
@@ -376,13 +423,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guardButton.action = #selector(toggleGuard)
         guardButton.bezelStyle = .rounded
 
+        autostartButton.target = self
+        autostartButton.action = #selector(toggleAutostart)
+
         let buttonRow = NSStackView(views: [recordButton, openButton])
         buttonRow.orientation = .horizontal
         buttonRow.spacing = 10
 
-        let footer = label("数据源：IORegistry · AMDRadeonX5000 · 每 2 秒刷新", size: 11, color: .tertiaryLabelColor)
+        let footer = label("功耗为墙插校准值（驱动上报 × 0.5）· 数据源：IORegistry · 每 2 秒刷新", size: 11, color: .tertiaryLabelColor)
 
-        for v in [iconRow, title, nameLabel, powerRow, stateLabel, grid, buttonRow, guardButton, footer] {
+        for v in [iconRow, title, nameLabel, powerRow, stateLabel, grid, buttonRow, guardButton, autostartButton, footer] {
             root.addArrangedSubview(v)
         }
         // Centre the title and name.
@@ -398,7 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             grid.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -48),
         ])
         // Centre rows that should be centred.
-        for v in [iconRow, title, nameLabel, powerRow, stateLabel, footer, guardButton] {
+        for v in [iconRow, title, nameLabel, powerRow, stateLabel, footer, guardButton, autostartButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         iconRow.centerXAnchor.constraint(equalTo: root.centerXAnchor).isActive = true
@@ -407,6 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         powerRow.centerXAnchor.constraint(equalTo: root.centerXAnchor).isActive = true
         stateLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor).isActive = true
         guardButton.centerXAnchor.constraint(equalTo: root.centerXAnchor).isActive = true
+        autostartButton.centerXAnchor.constraint(equalTo: root.centerXAnchor).isActive = true
 
         window.contentView?.wantsLayer = true
         window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -418,7 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func refresh() {
         guard let s = GpuReader.read() else {
-            statusItem.button?.title = "GPU ?"
+            statusItem.button?.attributedTitle = statusTitle(power: nil, temp: nil)
             stateLabel.stringValue = "未检测到 AMD GPU（IORegistry 无 IOAccelerator 数据）"
             return
         }
@@ -440,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         utilLabel.stringValue = util
         nameLabel.stringValue = s.gpuName
 
-        statusItem.button?.title = "\(s.powerW.map(String.init) ?? "?")W \(s.tempC.map { "\($0)°" } ?? "")"
+        statusItem.button?.attributedTitle = statusTitle(power: s.powerW, temp: s.tempC)
 
         powerItem.title = "功耗　\(power)"
         tempItem.title = "温度　\(temp)"
@@ -467,6 +518,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         guardButton.title = isGuardInstalled() ? "恢复 mediaanalysisd" : "停用 mediaanalysisd"
         guardItem.title = guardButton.title
+
+        let auto = isAutostartEnabled()
+        autostartButton.state = auto ? .on : .off
+        autostartItem.state = auto ? .on : .off
     }
 
     // MARK: Recording
@@ -488,6 +543,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if let s = sample { recorder?.append(s) }
         }
         refresh()
+    }
+
+    // MARK: Autostart (launch at login)
+
+    func legacyAutostartPlistPath() -> String {
+        fs("~/Library/LaunchAgents/io.github.changjianghome.vega56monitor.autostart.plist")
+    }
+
+    func isAutostartEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return FileManager.default.fileExists(atPath: legacyAutostartPlistPath())
+    }
+
+    @objc func toggleAutostart() {
+        if #available(macOS 13.0, *) {
+            do {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+            } catch {
+                alert("设置开机启动失败", "\(error.localizedDescription)\n\n请先把 Vega56Monitor.app 放进「应用程序」文件夹再试。")
+            }
+        } else {
+            legacyAutostart(enable: !isAutostartEnabled())
+        }
+        refresh()
+    }
+
+    /// macOS 12 fallback: a per-user LaunchAgent that opens the bundle at login.
+    func legacyAutostart(enable: Bool) {
+        let path = legacyAutostartPlistPath()
+        let uid = getuid()
+        if enable {
+            let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>Label</key><string>io.github.changjianghome.vega56monitor.autostart</string>
+                <key>ProgramArguments</key>
+                <array><string>/usr/bin/open</string><string>-b</string><string>io.github.changjianghome.vega56monitor</string></array>
+                <key>RunAtLoad</key><true/>
+            </dict>
+            </plist>
+            """
+            try? plist.write(toFile: path, atomically: true, encoding: .utf8)
+            _ = runProcess("/bin/launchctl", ["bootstrap", "gui/\(uid)", path])
+        } else {
+            _ = runProcess("/bin/launchctl", ["bootout", "gui/\(uid)/io.github.changjianghome.vega56monitor.autostart"])
+            try? FileManager.default.removeItem(atPath: path)
+        }
     }
 
     // MARK: mediaanalysisd guard
@@ -607,7 +717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 let mainMenu = NSMenu()
 let appMenuItem = NSMenuItem()
 mainMenu.addItem(appMenuItem)

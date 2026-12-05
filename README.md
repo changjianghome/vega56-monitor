@@ -6,14 +6,15 @@
 
 ![icon](Resources/icon_master.png)
 
-![screenshot](assets/screenshot_v1.png)
+![screenshot](assets/screenshot_v3.png)
 
 ## 功能
 
-- **菜单栏常驻**：`28W 40°` 一眼看到当前整卡功耗和温度
+- **菜单栏常驻（不占 Dock）**：两行显示，上排 `VEGA 56` 显卡名，下排 `14W 40°` 功耗与温度
 - **主窗口**：功耗、温度、风扇 RPM / 百分比、核心与显存频率、显存占用、GPU 利用率、显示器睡眠状态、`mediaanalysisd` 是否在跑
 - **CSV 记录**：每 2 秒一条，字段与排查脚本一致，默认写入
   `~/Library/Application Support/Vega56Monitor/records/`
+- **登录时自动启动**：主窗口勾选即可，默认关闭；macOS 13+ 走系统 `SMAppService`（会出现在「系统设置 → 通用 → 登录项」），macOS 12 回退到用户 LaunchAgent
 - **可选的 mediaanalysisd 看门狗**：`mediaanalysisd`（照片/视频场景分析）在空闲时会拉起 GPU 推理，是这类平台「静置后显卡飙到 100W+、一动鼠标就掉」的常见根因。工具可以安装一个 LaunchAgent，每 5 分钟检查一次并结束该进程。
   - 默认**不启用**，需要手动点按钮并输入管理员密码
   - 副作用：照片/聚焦里的看图识物、Live Text 视觉搜索会失去分析结果
@@ -21,13 +22,15 @@
 
 ## 安装
 
-1. 下载 `Vega56_Monitor_v1.0.0.dmg`（仓库 `dist/` 或 Releases）
+1. 下载 `Vega56_Monitor_v1.0.3.dmg`（仓库 `dist/` 或 Releases）
 2. 打开 DMG，把 `Vega56Monitor.app` 拖进「应用程序」
 3. 首次打开被 Gatekeeper 拦下时：在 Finder 里 **右键 → 打开**，或执行
 
    ```bash
    xattr -dr com.apple.quarantine /Applications/Vega56Monitor.app
    ```
+
+4. 启动后图标出现在菜单栏：上排显卡名、下排功耗与温度。这是菜单栏应用，**Dock 里不会出现图标**；关掉窗口后从菜单栏图标 →「显示监视窗口」重新打开。
 
 应用是 ad-hoc 签名，没有 Apple 开发者公证。
 
@@ -37,12 +40,28 @@
 
 这台机器的原始问题：空闲时 GPU 功耗从 30W 飙到 100W+（峰值 245W / 73℃），动一下鼠标又立刻回落。用同类采样脚本定位到 `mediaanalysisd` 后：
 
-| 状态 | 核心频率 | 整卡功耗 | 温度 |
+| 状态 | 核心频率 | 整卡功耗（驱动原始值） | 温度 |
 |---|---|---|---|
 | mediaanalysisd 分析中 | 1349–1772 MHz | 122–245 W | 52–73 ℃ |
 | 结束进程后空闲 | 163–173 MHz | 33–35 W | 51–54 ℃ |
 
+> 上表是驱动 IORegistry 的原始读数；本机实测为实际功耗的 2 倍，换算见下方「功耗校准」。
+
 本工具就是把那套采样逻辑做成了可双击运行的小应用。
+
+## 功耗校准（2026-12-05 墙插实测）
+
+这块 Vega 56 在黑苹果下，驱动 `PerformanceStatistics` 里的 `Total Power(W)` 恰好是**实际板载功耗的 2 倍**。用墙插功率计同时对照：
+
+| 状态 | 驱动上报 | 墙插实测/推算 | 应用显示 |
+|---|---|---|---|
+| 空闲 | 23–33 W | 约 12–17 W | 12–17 W |
+| 50% GPU 负载 | 87–104 W | 约 44–52 W 增量 | 44–52 W |
+| 100% GPU 负载（Metal） | 417–424 W | 约 210 W（与 Vega 56 的 210 W TDP 吻合） | 209–212 W |
+
+因此应用内统一按 `powerScale = 0.5` 换算后再显示和写 CSV。**这个系数是本机 + 当前驱动实测出来的**；换显卡、换驱动版本或换机型时需要重新对照一次，改 `Sources/Vega56Monitor/main.swift` 顶部的 `powerScale` 即可。
+
+温度、风扇、频率、利用率是驱动真实寄存器读数，未做任何缩放。
 
 ## 从源码构建
 
